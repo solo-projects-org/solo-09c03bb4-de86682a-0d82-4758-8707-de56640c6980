@@ -49,6 +49,29 @@ CREATE INDEX IF NOT EXISTS idx_versions_report
     ON versions(report_id, version_no DESC);
 CREATE INDEX IF NOT EXISTS idx_fixtures_version
     ON fixtures(version_id, seq);
+
+/* Uploads whose encoding is ambiguous and await an editor's choice. */
+CREATE TABLE IF NOT EXISTS pending_uploads (
+    token        TEXT PRIMARY KEY,
+    raw_csv      BLOB NOT NULL,
+    title        TEXT NOT NULL DEFAULT '',
+    filename     TEXT NOT NULL DEFAULT '',
+    encodings    TEXT NOT NULL,
+    created_at   TEXT NOT NULL
+);
+
+/* Audit trail of team-name corrections (e.g. GB18030 files misread as UTF-8).
+   The mapping lets pre-correction edit forms still find the original match. */
+CREATE TABLE IF NOT EXISTS team_renames (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    report_id    INTEGER NOT NULL REFERENCES reports(id) ON DELETE CASCADE,
+    old_name     TEXT NOT NULL,
+    new_name     TEXT NOT NULL,
+    created_at   TEXT NOT NULL,
+    note         TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_team_renames_report
+    ON team_renames(report_id);
 """
 
 

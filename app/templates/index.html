@@ -32,9 +32,14 @@
         <li>必须覆盖所有球队两两之间的全部对阵，每对恰好一次（单循环）。</li>
         <li>两列比分都留空 = 未赛；只填一半会被拒绝。</li>
         <li>最多 {{ max_teams }} 队；支持 UTF-8 或 GB18030 编码。</li>
+        <li>若同一文件按两种编码都能通过校验且队名不同，会先列出两套队名供你选定编码再入库。</li>
         <li>名次 = 积分更高的球队数 + 1，同分并列。</li>
       </ul>
-      <p><a href="{{ url_for('main.demo_csv') }}">下载演示 CSV</a></p>
+      <p>
+        <a href="{{ url_for('main.demo_csv') }}">下载演示 CSV（UTF-8）</a>
+        ·
+        <a href="{{ url_for('main.demo_gb18030_csv') }}">下载编码二义样例（GB18030）</a>
+      </p>
     </details>
   </div>
 

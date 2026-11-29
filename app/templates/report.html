@@ -30,6 +30,16 @@
 </div>
 {% endif %}
 
+{% if rename_rows %}
+<div class="notice info">
+  本战报做过队名编码修正（不改变版号、比分与未赛状态）：
+  {% for row in rename_rows %}
+    <span class="pill">{{ row.old_name }} → {{ row.new_name }}</span>
+  {% endfor %}
+  。修正前打开的改单表单若已过期，刷新页面即可；若仍受理，比分会记到原来那场。
+</div>
+{% endif %}
+
 <section class="card">
   <h2>选队计算</h2>
   <form method="get" action="{{ url_for('main.calculate', report_id=snapshot.report.id) }}" class="inline-form">
@@ -79,6 +89,23 @@
   </p>
 </section>
 
+<section class="card" id="encoding-fix">
+  <h2>修正编码错名（GB18030 误按 UTF-8 导入）</h2>
+  <p class="muted small">
+    如果本战报的队名是乱码，可重新上传<b>最初的原始 CSV</b>。系统会核对：
+    按 UTF-8 读出的主客队与比分必须与首版逐场吻合；同一行两种读法比分相同、
+    队名能一一对应。核对通过后按 GB18030 队名一次修正全部版本，版号、各版比分
+    与未赛状态保持不变；核对失败则原战报不动。
+  </p>
+  <form method="post"
+        action="{{ url_for('main.encoding_fix', report_id=snapshot.report.id) }}"
+        enctype="multipart/form-data" class="inline-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <input type="file" name="csv_file" accept=".csv,text/csv" required>
+    <button type="submit" class="ghost">上传原 CSV 修正队名</button>
+  </form>
+</section>
+
 <section class="card" id="edit">
   <h2>对阵与赛果</h2>
   {% if not is_latest %}
@@ -107,7 +134,8 @@
           </td>
           {% if is_latest %}
             <td class="ops">
-              <form method="post" action="{{ url_for('main.update_result', report_id=snapshot.report.id) }}" class="op-form">
+              <form method="post" action="{{ url_for('main.update_result', report_id=snapshot.report.id) }}" class="op-form"
+                    data-current-version="{{ snapshot.version.version_no }}">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                 <input type="hidden" name="expected_version" value="{{ snapshot.version.version_no }}">
                 <input type="hidden" name="home" value="{{ item.fixture.home }}">
@@ -160,4 +188,45 @@
     {% endfor %}
   </ol>
 </section>
+
+<script>
+// Best-effort hint for a form that has been open a while (another tab or an
+// encoding fix may have advanced the report). The authoritative guarantees stay
+// server-side: a stale version is rejected, and a pre-rename team name is still
+// routed to the original fixture. Here we only re-fetch the page's version and,
+// if it moved, offer a refresh before submitting.
+(function () {
+  const PAGE_URL = window.location.pathname;
+  const RENDERED_VERSION = {{ snapshot.version.version_no }};
+  let latestKnown = RENDERED_VERSION;
+
+  async function probeVersion() {
+    try {
+      const html = await fetch(PAGE_URL, { credentials: "same-origin" }).then(r => r.text());
+      const marker = html.match(/data-current-version="(\d+)"/);
+      if (marker) { latestKnown = Number(marker[1]); }
+    } catch (e) { /* offline / transient: rely on the server check */ }
+  }
+  setInterval(probeVersion, 15000);
+  document.addEventListener("visibilitychange", function () {
+    if (!document.hidden) { probeVersion(); }
+  });
+
+  document.querySelectorAll("form.op-form").forEach(function (form) {
+    form.addEventListener("submit", function (event) {
+      if (form.dataset.checked === "1") { return; }  // confirmed resubmission
+      event.preventDefault();
+      probeVersion().finally(function () {
+        if (latestKnown !== RENDERED_VERSION &&
+            !window.confirm("战报已更新到 v" + latestKnown +
+              "，建议刷新页面。仍要提交吗？若受理，比分会记到原来那场。")) {
+          return;
+        }
+        form.dataset.checked = "1";
+        form.submit();
+      });
+    });
+  });
+})();
+</script>
 {% endblock %}

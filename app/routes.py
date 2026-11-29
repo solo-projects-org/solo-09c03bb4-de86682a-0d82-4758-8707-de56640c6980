@@ -15,8 +15,14 @@ from flask import (
     url_for,
 )
 
-from . import repository
-from .csv_import import fixture_rows, parse_csv
+from . import pending, repository
+from .csv_import import (
+    ENCODING_LABELS,
+    build_rename_plan,
+    fixture_rows,
+    fixtures_differ,
+    parse_csv_candidates,
+)
 from .db import get_db
 from .errors import CalculationError, ConflictError, LeagueError, NotFoundError, ValidationError
 from .league import Fixture, build_table, rank_map
@@ -70,20 +76,57 @@ def upload():
         flash("上传的文件为空。", "error")
         return redirect(url_for("main.index"))
 
+    conn = get_db()
     try:
-        parsed = parse_csv(raw, title=title)
+        candidates = parse_csv_candidates(raw, title=title)
     except ValidationError as exc:
-        return (
-            render_template(
-                "upload_failed.html",
-                message=exc.message,
-                details=exc.details,
-                title=title,
-            ),
-            400,
+        return _render_upload_failed(title, exc.message, exc.details)
+    if not candidates:
+        return _render_upload_failed(
+            title, "文件不是有效的 UTF-8 或 GB18030 文本，请另存为 UTF-8 后重试。", []
         )
 
-    conn = get_db()
+    # One usable reading -> keep the historical one-step import.  Two candidates
+    # that decode to the same fixture table are also unambiguous.
+    if len(candidates) == 1 or not fixtures_differ(
+        candidates[0].parsed.fixtures, candidates[-1].parsed.fixtures
+    ):
+        chosen = candidates[0]
+        return _import_candidate(conn, chosen, title, upload_file.filename)
+
+    # Both encodings validate and disagree: let the editor choose. Nothing is
+    # written to the report tables until the confirmation step.
+    token = pending.create_pending_upload(
+        conn,
+        raw_csv=raw,
+        title=title,
+        filename=upload_file.filename,
+        encodings=tuple(candidate.encoding for candidate in candidates),
+    )
+    return render_template(
+        "encoding_choice.html",
+        token=token,
+        candidates=candidates,
+        title=title,
+        filename=upload_file.filename,
+        encoding_labels=ENCODING_LABELS,
+    )
+
+
+def _render_upload_failed(title: str, message: str, details: list[str]):
+    return (
+        render_template(
+            "upload_failed.html",
+            message=message,
+            details=details,
+            title=title,
+        ),
+        400,
+    )
+
+
+def _import_candidate(conn, candidate, title: str, filename: str):
+    parsed = candidate.parsed
     rows = [
         (home, away, hg, ag)
         for home, away, hg, ag in fixture_rows(parsed.fixtures)
@@ -94,20 +137,58 @@ def upload():
             title=parsed.title,
             source="upload",
             fixtures=rows,
-            note=upload_file.filename,
+            note=f"{filename}（{candidate.label}）",
         )
     except LeagueError as exc:
         flash(str(exc), "error")
         return redirect(url_for("main.index"))
 
     flash(
-        f"已导入“{parsed.title}”，共 {len(parsed.teams)} 队 / {len(rows)} 场，"
-        f"版号 v{version_no}。",
+        f"已按 {candidate.label} 导入“{parsed.title}”，共 {len(parsed.teams)} 队 / "
+        f"{len(rows)} 场，版号 v{version_no}。",
         "success",
     )
     for warning in parsed.warnings:
         flash(warning, "warning")
     return redirect(url_for("main.report_detail", report_id=report_id))
+
+
+@bp.post("/upload/confirm")
+def upload_confirm():
+    token = request.form.get("token", "").strip()
+    encoding = request.form.get("encoding", "").strip()
+    conn = get_db()
+    failure_message = ""
+    failure_details: list[str] = []
+    try:
+        item = pending.get_pending_upload(conn, token)
+        pending.require_encoding(item, encoding)
+        # Re-parse from the parked bytes: the confirmation must be self-validating.
+        candidate = next(
+            (c for c in parse_csv_candidates(item.raw_csv, title=item.title)
+             if c.encoding == encoding),
+            None,
+        )
+        if candidate is None:
+            raise ValidationError("所选编码已无法通过校验，请重新上传 CSV。")
+    except ValidationError as exc:
+        failure_message, failure_details = exc.message, exc.details
+    except NotFoundError as exc:
+        failure_message = str(exc)
+    if failure_message:
+        return (
+            render_template(
+                "upload_failed.html",
+                message=failure_message,
+                details=failure_details,
+                title=request.form.get("title", ""),
+            ),
+            400,
+        )
+
+    response = _import_candidate(conn, candidate, item.title, item.filename)
+    pending.delete_pending_upload(conn, token)
+    return response
 
 
 @bp.get("/reports/<int:report_id>")
@@ -122,6 +203,11 @@ def report_detail(report_id: int):
     ranks = rank_map(table)
     latest_no = repository.get_latest_version(conn, report_id).version_no
     versions = repository.list_versions(conn, report_id)
+    rename_rows = conn.execute(
+        "SELECT old_name, new_name, created_at FROM team_renames"
+        " WHERE report_id = ? ORDER BY id DESC",
+        (report_id,),
+    ).fetchall()
 
     return render_template(
         "report.html",
@@ -134,6 +220,7 @@ def report_detail(report_id: int):
         is_latest=snapshot.version.version_no == latest_no,
         selected_team=request.args.get("team", ""),
         preview_version=None,
+        rename_rows=rename_rows,
     )
 
 
@@ -159,6 +246,11 @@ def report_version(report_id: int, version_no: int):
         is_latest=version_no == latest_no,
         selected_team=request.args.get("team", ""),
         preview_version=version_no,
+        rename_rows=conn.execute(
+            "SELECT old_name, new_name, created_at FROM team_renames"
+            " WHERE report_id = ? ORDER BY id DESC",
+            (report_id,),
+        ).fetchall(),
     )
 
 
@@ -170,6 +262,114 @@ def _parse_goal_field(name: str, label: str) -> int:
     if value > 99:
         raise ValidationError(f"{label}不能超过 99。")
     return value
+
+
+@bp.post("/reports/<int:report_id>/encoding-fix")
+def encoding_fix(report_id: int):
+    """Correct team names of a GB18030 report that was misread as UTF-8.
+
+    The editor re-uploads the original CSV.  Its UTF-8 reading must reproduce
+    the stored first version match-for-match (same home / away names and same
+    score on every row); the GB18030 reading supplies the correct names.  On
+    success every version is renamed in place with scores and played / unplayed
+    states preserved.  Any check failure keeps the original report untouched.
+    """
+    upload_file = request.files.get("csv_file")
+    if upload_file is None or not upload_file.filename:
+        flash("请选择原始 CSV 文件后再修正。", "error")
+        return redirect(url_for("main.report_detail", report_id=report_id))
+    raw = upload_file.read()
+    if not raw:
+        flash("上传的文件为空。", "error")
+        return redirect(url_for("main.report_detail", report_id=report_id))
+
+    conn = get_db()
+    try:
+        snapshot = repository.load_snapshot(conn, report_id, version_no=1)
+    except NotFoundError as exc:
+        abort(404, description=str(exc))
+
+    try:
+        candidates = {c.encoding: c for c in parse_csv_candidates(raw)}
+        if "utf-8" not in candidates or "gb18030" not in candidates:
+            raise ValidationError(
+                "原 CSV 必须同时能按 UTF-8 和 GB18030 读出并通过整表校验，"
+                "无法用于修正编码。原战报已保留。"
+            )
+        utf8_candidate = candidates["utf-8"]
+        gb_candidate = candidates["gb18030"]
+        if not fixtures_differ(utf8_candidate.parsed.fixtures, gb_candidate.parsed.fixtures):
+            raise ValidationError(
+                "两种编码读出的队名完全相同，没有需要修正的错名。原战报已保留。"
+            )
+
+        # 1) The UTF-8 reading must match the stored v1 match-for-match.  Both
+        #    lists keep the original CSV row order (fixture_rows re-sorts, so it
+        #    is deliberately not used for the row-by-row comparison).
+        stored_rows = [
+            (f.home, f.away, f.home_goals, f.away_goals)
+            for f in snapshot.fixtures
+        ]
+        utf8_rows = [
+            (f.home, f.away, f.home_goals, f.away_goals)
+            for f in utf8_candidate.parsed.fixtures
+        ]
+        if len(utf8_rows) != len(stored_rows):
+            raise ValidationError(
+                f"原表有 {len(stored_rows)} 场，CSV（UTF-8）有 {len(utf8_rows)} 场，"
+                "场次不一致，无法核对。原战报已保留。"
+            )
+        mismatches: list[str] = []
+        for index, (stored, uploaded) in enumerate(zip(stored_rows, utf8_rows), start=1):
+            if stored != uploaded:
+                mismatches.append(
+                    f"第 {index} 场不一致：原表 {stored[0]} vs {stored[1]} "
+                    f"{stored[2]}–{stored[3]}，CSV {uploaded[0]} vs {uploaded[1]} "
+                    f"{uploaded[2]}–{uploaded[3]}。"
+                )
+                if len(mismatches) >= 8:
+                    break
+        if mismatches:
+            raise ValidationError(
+                "按 UTF-8 读出的主客队和比分未能与首版逐场吻合，已保留原战报。",
+                mismatches,
+            )
+
+        # 2) Same scores per row; UTF-8 names map one-to-one onto GB18030 names.
+        plan = build_rename_plan(
+            utf8_candidate.parsed.fixtures, gb_candidate.parsed.fixtures
+        )
+        if not plan.ok:
+            raise ValidationError(
+                "两种编码的队名无法一一对应或比分不一致，已保留原战报。",
+                list(plan.errors),
+            )
+        # Drop identity entries (a name that is identical under both encodings).
+        mapping = {old: new for old, new in plan.mapping.items() if old != new}
+        if not mapping:
+            raise ValidationError(
+                "两种编码读出的队名完全相同，没有需要修正的错名。原战报已保留。"
+            )
+
+        result = repository.rename_teams(
+            conn,
+            report_id=report_id,
+            mapping=mapping,
+            note=f"按 GB18030 修正队名（来源 {upload_file.filename}）",
+        )
+    except ValidationError as exc:
+        for detail in [exc.message, *exc.details]:
+            flash(detail, "error")
+        return redirect(url_for("main.report_detail", report_id=report_id))
+
+    renamed = "、".join(f"{old} → {new}" for old, new in result.mapping.items())
+    flash(
+        f"已按 GB18030 修正 {len(result.mapping)} 个队名（{renamed}），"
+        f"覆盖全部 {result.version_count} 个版本；各版比分与未赛状态保持不变，"
+        f"当前版号仍为 v{result.latest_version_no}。",
+        "success",
+    )
+    return redirect(url_for("main.report_detail", report_id=report_id))
 
 
 @bp.post("/reports/<int:report_id>/results")
@@ -217,7 +417,17 @@ def update_result(report_id: int):
     if action == "revoke":
         detail = "赛果已撤销，重新记为未赛"
     else:
-        detail = f"赛果 {home} {home_goals}–{away_goals} {away}"
+        # Re-read the (possibly renamed) current names so the confirmation
+        # names the match the score was actually written to.
+        current_home = repository.resolve_team_name(conn, report_id, home)
+        current_away = repository.resolve_team_name(conn, report_id, away)
+        if (current_home, current_away) != (home, away):
+            detail = (
+                f"赛果 {current_home} {home_goals}–{away_goals} {current_away}"
+                f"（原表单队名 {home} vs {away} 已按修正记录对应到本场）"
+            )
+        else:
+            detail = f"赛果 {home} {home_goals}–{away_goals} {away}"
     flash(
         f"已{labels.get(action, action)}：{home} vs {away}，{detail}。"
         f"战报现有版号 v{version.version_no}。",
@@ -335,6 +545,21 @@ def demo_csv():
         body.encode("utf-8-sig"),
         mimetype="text/csv",
         headers={"Content-Disposition": "attachment; filename=demo-league.csv"},
+    )
+
+
+@bp.get("/demo-gb18030.csv")
+def demo_gb18030_csv():
+    from flask import Response
+
+    from .demo_ambiguous import build_ambiguous_csv
+
+    return Response(
+        build_ambiguous_csv(),
+        mimetype="text/csv",
+        headers={
+            "Content-Disposition": "attachment; filename=demo-gb18030-ambiguous.csv"
+        },
     )
 
 

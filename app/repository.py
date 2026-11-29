@@ -3,6 +3,13 @@
 Every state change is append-only: a new row in ``versions`` plus a full copy of
 the fixture snapshot.  Old versions are never modified, which is what makes the
 "calculation uses the report version from query start" guarantee easy to keep.
+
+The one exception is :func:`rename_teams`, which fixes team names across *all*
+versions of a report in place: the names were stored wrong (e.g. a GB18030 file
+misread as UTF-8), so every version is corrected while its version number,
+scores and played / unplayed states are preserved.  The mapping is recorded in
+``team_renames`` so edit forms opened before the correction can still find the
+fixture they were editing.
 """
 from __future__ import annotations
 
@@ -314,7 +321,10 @@ def apply_fixture_change(
             )
 
         fixtures = get_fixtures(conn, current.id)
-        target = find_fixture(fixtures, home, away)
+        target = find_fixture_resolved(conn, fixtures, report_id, home, away)
+        # All persistence below uses the fixture's current names so a form opened
+        # before a rename correction still writes to the same match.
+        home, away = target.home, target.away
 
         if action == "add":
             if target.played:
@@ -371,4 +381,145 @@ def apply_fixture_change(
             created_at=now,
             action=action,
             note=note,
+        )
+
+
+# ---------------------------------------------------------------------------
+# Team-name correction (wrong-encoding imports)
+# ---------------------------------------------------------------------------
+
+
+def get_rename_map(conn: sqlite3.Connection, report_id: int) -> dict[str, str]:
+    """Cumulative old-name -> current-name mapping for one report.
+
+    Rows are read in insertion order so chained corrections (a name fixed twice)
+    collapse onto the latest name.
+    """
+    rows = conn.execute(
+        "SELECT old_name, new_name FROM team_renames WHERE report_id = ? ORDER BY id",
+        (report_id,),
+    ).fetchall()
+    mapping: dict[str, str] = {}
+    for row in rows:
+        old, new = row["old_name"], row["new_name"]
+        # A previous "new" name may itself be renamed: keep the chain consistent.
+        for key, value in list(mapping.items()):
+            if value == old:
+                mapping[key] = new
+        mapping[old] = new
+    return mapping
+
+
+def resolve_team_name(conn: sqlite3.Connection, report_id: int, name: str) -> str:
+    """Translate a possibly stale team name to the current name."""
+    return get_rename_map(conn, report_id).get(name, name)
+
+
+def find_fixture_resolved(
+    conn: sqlite3.Connection,
+    fixtures: list[Fixture],
+    report_id: int,
+    home: str,
+    away: str,
+) -> Fixture:
+    """Find a fixture, accepting team names from before a rename correction."""
+    try:
+        return find_fixture(fixtures, home, away)
+    except NotFoundError:
+        current_home = resolve_team_name(conn, report_id, home)
+        current_away = resolve_team_name(conn, report_id, away)
+        if (current_home, current_away) != (home, away):
+            return find_fixture(fixtures, current_home, current_away)
+        raise
+
+
+@dataclass(frozen=True)
+class RenameResult:
+    version_count: int
+    fixture_count: int
+    mapping: dict[str, str]
+    latest_version_no: int
+
+
+def rename_teams(
+    conn: sqlite3.Connection,
+    *,
+    report_id: int,
+    mapping: dict[str, str],
+    note: str = "",
+) -> RenameResult:
+    """Rename teams across every version in place.
+
+    Version numbers, fixture order (seq), scores and played / unplayed states are
+    all preserved; only home / away text changes.  The whole correction runs in
+    one write transaction, so a failure leaves the original report untouched.
+    """
+    if not mapping:
+        raise ValidationError("没有需要修正的队名。")
+    note = (note or "").strip()
+    if len(note) > 200:
+        raise ValidationError("备注最多 200 个字符。")
+
+    with write_transaction(conn):
+        get_report(conn, report_id)
+        version_rows = conn.execute(
+            "SELECT id FROM versions WHERE report_id = ? ORDER BY version_no",
+            (report_id,),
+        ).fetchall()
+        if not version_rows:
+            raise NotFoundError("该战报没有任何版本。")
+
+        # Defensive re-validation against what is actually stored in v1: every
+        # old name must exist and every new name must be unique within a version.
+        first_version_id = version_rows[0]["id"]
+        stored = get_fixtures(conn, first_version_id)
+        existing_names = {name for f in stored for name in (f.home, f.away)}
+        unknown = sorted(set(mapping) - existing_names)
+        if unknown:
+            raise ValidationError(
+                "原表中找不到这些队名，无法核对：" + "、".join(unknown) + "。已保留原战报。"
+            )
+        collisions = sorted(
+            {new for new in mapping.values() if new in existing_names and new not in mapping}
+        )
+        if collisions:
+            raise ValidationError(
+                "修正后的队名与现有队名冲突：" + "、".join(collisions) + "。已保留原战报。"
+            )
+        if len(set(mapping.values())) != len(mapping):
+            raise ValidationError("修正后的队名必须互不相同，无法一一对应。已保留原战报。")
+
+        changed = 0
+        for version_row in version_rows:
+            version_id = version_row["id"]
+            for fixture in get_fixtures(conn, version_id):
+                new_home = mapping.get(fixture.home, fixture.home)
+                new_away = mapping.get(fixture.away, fixture.away)
+                if new_home == new_away:
+                    raise ValidationError(
+                        f"修正后主队与客队同名（{new_home}），已保留原战报。"
+                    )
+                if (new_home, new_away) != (fixture.home, fixture.away):
+                    conn.execute(
+                        "UPDATE fixtures SET home = ?, away = ?"
+                        " WHERE version_id = ? AND seq = ?",
+                        (new_home, new_away, version_id, fixture.seq),
+                    )
+                    changed += 1
+
+        now = utcnow()
+        conn.executemany(
+            "INSERT INTO team_renames (report_id, old_name, new_name, created_at, note)"
+            " VALUES (?, ?, ?, ?, ?)",
+            [
+                (report_id, old, new, now, note)
+                for old, new in sorted(mapping.items())
+            ],
+        )
+        latest = get_latest_version(conn, report_id)
+        return RenameResult(
+            version_count=len(version_rows),
+            fixture_count=changed,
+            mapping=dict(mapping),
+            latest_version_no=latest.version_no,
         )

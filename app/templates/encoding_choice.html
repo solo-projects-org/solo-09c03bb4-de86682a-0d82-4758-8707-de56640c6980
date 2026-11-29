@@ -1,0 +1,61 @@
+{% extends "base.html" %}
+{% block title %}选择文件编码 · 联赛名次区间核对{% endblock %}
+{% block content %}
+<section class="card narrow">
+  <h1>该文件存在两种有效读法，请选择编码</h1>
+  <p>
+    文件 <b>{{ filename }}</b> 的字节同时符合 <b>UTF-8</b> 与 <b>GB18030</b>，
+    且两种读法都通过了整表校验，但读出的<b>队名不同</b>。为避免把乱码队名导入战报，
+    请按原始文件的实际编码选定后再入库；比分两种读法一致。
+  </p>
+
+  <form method="post" action="{{ url_for('main.upload_confirm') }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <input type="hidden" name="token" value="{{ token }}">
+    <input type="hidden" name="title" value="{{ title }}">
+
+    {% for candidate in candidates %}
+      {% set parsed = candidate.parsed %}
+      <section class="encoding-option">
+        <label class="encoding-head">
+          <input type="radio" name="encoding" value="{{ candidate.encoding }}"
+                 {% if loop.first %}checked{% endif %} required>
+          <span class="encoding-name">{{ candidate.label }}</span>
+          <span class="muted small">
+            {{ parsed.teams|length }} 队 · {{ parsed.fixtures|length }} 场 ·
+            {{ parsed.fixtures|selectattr('home_goals', 'none')|list|length }} 场未赛
+          </span>
+        </label>
+        <p class="muted small">队名预览：
+          {% for team in parsed.teams %}<span class="pill">{{ team }}</span>{% endfor %}
+        </p>
+        <table class="table compact">
+          <thead>
+            <tr><th>主队</th><th>比分</th><th>客队</th></tr>
+          </thead>
+          <tbody>
+            {% for fixture in parsed.fixtures %}
+              <tr>
+                <td>{{ fixture.home }}</td>
+                <td class="num">
+                  {% if fixture.home_goals is none %}<span class="muted">未赛</span>
+                  {% else %}{{ fixture.home_goals }} – {{ fixture.away_goals }}{% endif %}
+                </td>
+                <td>{{ fixture.away }}</td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </section>
+    {% endfor %}
+
+    <div class="form-actions">
+      <button type="submit">按所选编码导入</button>
+      <a class="button ghost" href="{{ url_for('main.index') }}">取消</a>
+    </div>
+    <p class="muted small">
+      选择前不会写入任何数据；暂存内容 1 小时后自动失效，失效后重新上传即可。
+    </p>
+  </form>
+</section>
+{% endblock %}
