@@ -1,0 +1,163 @@
+{% extends "base.html" %}
+{% block title %}{{ snapshot.report.title }} · 战报{% endblock %}
+{% block content %}
+<section class="page-head">
+  <div>
+    <p class="breadcrumb"><a href="{{ url_for('main.index') }}">全部战报</a></p>
+    <h1>{{ snapshot.report.title }}</h1>
+    <p class="meta">
+      当前显示 <b>v{{ snapshot.version.version_no }}</b>
+      · {{ snapshot.version.action_label }}
+      · {{ snapshot.version.created_at }}
+      {% if not is_latest %}<span class="badge warn">历史版本，只读</span>{% endif %}
+    </p>
+  </div>
+  <div class="head-actions">
+    {% if is_latest %}
+      <a class="button" href="#edit">补录 / 更正赛果</a>
+    {% endif %}
+    {% if not is_latest %}
+      <a class="button ghost" href="{{ url_for('main.report_detail', report_id=snapshot.report.id) }}">回到最新版</a>
+    {% endif %}
+  </div>
+</section>
+
+{% if not is_latest %}
+<div class="notice warn">
+  你正在查看历史版本 v{{ snapshot.version.version_no }}。计算会严格使用该版本，
+  不会读取之后补录的赛果。最新版请
+  <a href="{{ url_for('main.report_detail', report_id=snapshot.report.id) }}">点此返回</a>。
+</div>
+{% endif %}
+
+<section class="card">
+  <h2>选队计算</h2>
+  <form method="get" action="{{ url_for('main.calculate', report_id=snapshot.report.id) }}" class="inline-form">
+    <input type="hidden" name="version" value="{{ snapshot.version.version_no }}">
+    <label>
+      球队
+      <select name="team" required>
+        <option value="" {% if not selected_team %}selected{% endif %} disabled>请选择</option>
+        {% for team in snapshot.teams %}
+          <option value="{{ team }}" {% if team == selected_team %}selected{% endif %}>{{ team }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <button type="submit">计算最好 / 最差名次</button>
+    <span class="muted">本次计算锁定 v{{ snapshot.version.version_no }}</span>
+  </form>
+</section>
+
+<section class="card">
+  <h2>积分表（按当前战报）</h2>
+  <table class="table">
+    <thead>
+      <tr>
+        <th>名次</th><th>球队</th><th>赛</th><th>胜</th><th>平</th><th>负</th>
+        <th>进</th><th>失</th><th>净</th><th>积分</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for row in table %}
+        <tr>
+          <td class="num">{{ row.rank }}</td>
+          <td>{{ row.team }}</td>
+          <td class="num">{{ row.played }}</td>
+          <td class="num">{{ row.won }}</td>
+          <td class="num">{{ row.drawn }}</td>
+          <td class="num">{{ row.lost }}</td>
+          <td class="num">{{ row.goals_for }}</td>
+          <td class="num">{{ row.goals_against }}</td>
+          <td class="num">{{ row.goal_difference }}</td>
+          <td class="num strong">{{ row.points }}</td>
+        </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  <p class="muted small">
+    未赛对阵不计入本表；同分按积分并列，表中排序仅按积分/净胜球/进球数展示。
+  </p>
+</section>
+
+<section class="card" id="edit">
+  <h2>对阵与赛果</h2>
+  {% if not is_latest %}
+    <p class="muted">历史版本不可修改，请回到最新版后再补录或更正。</p>
+  {% endif %}
+  <table class="table fixtures">
+    <thead>
+      <tr><th>主队</th><th>比分</th><th>客队</th><th>状态</th>
+      {% if is_latest %}<th>操作</th>{% endif %}</tr>
+    </thead>
+    <tbody>
+      {% for item in fixture_views %}
+        <tr class="{{ item.fixture.played and 'played' or 'pending' }}">
+          <td>{{ item.fixture.home }}</td>
+          <td class="score">
+            {% if item.fixture.played %}
+              {{ item.fixture.home_goals }} – {{ item.fixture.away_goals }}
+            {% else %}
+              <span class="muted">未赛</span>
+            {% endif %}
+          </td>
+          <td>{{ item.fixture.away }}</td>
+          <td>
+            {% if item.fixture.played %}<span class="pill ok">已赛</span>
+            {% else %}<span class="pill">未赛</span>{% endif %}
+          </td>
+          {% if is_latest %}
+            <td class="ops">
+              <form method="post" action="{{ url_for('main.update_result', report_id=snapshot.report.id) }}" class="op-form">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                <input type="hidden" name="expected_version" value="{{ snapshot.version.version_no }}">
+                <input type="hidden" name="home" value="{{ item.fixture.home }}">
+                <input type="hidden" name="away" value="{{ item.fixture.away }}">
+                <input type="hidden" name="action" value="{{ item.action }}">
+                <input type="number" name="home_goals" min="0" max="99" required
+                       value="{{ item.fixture.home_goals if item.fixture.played else '' }}"
+                       aria-label="主队进球">
+                <span>:</span>
+                <input type="number" name="away_goals" min="0" max="99" required
+                       value="{{ item.fixture.away_goals if item.fixture.played else '' }}"
+                       aria-label="客队进球">
+                <button type="submit">{{ '更正' if item.fixture.played else '补录' }}</button>
+              </form>
+              {% if item.fixture.played %}
+                <form method="post" action="{{ url_for('main.update_result', report_id=snapshot.report.id) }}"
+                      class="op-form" onsubmit="return confirm('撤销后本场回到未赛，确定吗？');">
+                  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                  <input type="hidden" name="expected_version" value="{{ snapshot.version.version_no }}">
+                  <input type="hidden" name="home" value="{{ item.fixture.home }}">
+                  <input type="hidden" name="away" value="{{ item.fixture.away }}">
+                  <input type="hidden" name="action" value="revoke">
+                  <button type="submit" class="danger">撤销</button>
+                </form>
+              {% endif %}
+            </td>
+          {% endif %}
+        </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  <p class="muted small">
+    每次补录 / 更正 / 撤销都会生成新版本，原有版本永久保留。若提交时战报已被他人更新，
+    本次操作会被拒绝，原战报保持不变。
+  </p>
+</section>
+
+<section class="card">
+  <h2>版本记录</h2>
+  <ol class="timeline">
+    {% for version in versions %}
+      <li class="{{ version.version_no == snapshot.version.version_no and 'current' or '' }}">
+        <a href="{{ url_for('main.report_version', report_id=snapshot.report.id, version_no=version.version_no) }}">
+          v{{ version.version_no }}
+        </a>
+        · {{ version.action_label }}
+        · {{ version.created_at }}
+        {% if version.note %}· {{ version.note }}{% endif %}
+      </li>
+    {% endfor %}
+  </ol>
+</section>
+{% endblock %}

@@ -1,0 +1,18 @@
+{% extends "base.html" %}
+{% block title %}计算未完成 · {{ report.title }}{% endblock %}
+{% block content %}
+<section class="card narrow">
+  <h1>计算未完成</h1>
+  <p class="error-box">{{ message }}</p>
+  <p class="muted">
+    战报 <a href="{{ url_for('main.report_detail', report_id=report.id) }}">{{ report.title }}</a>
+    仍为 v{{ version.version_no }}，没有发生任何改动。
+  </p>
+  <p>
+    <a class="button" href="{{ url_for('main.calculate', report_id=report.id, team=team, version=version.version_no) }}">
+      重试
+    </a>
+    <a class="button ghost" href="{{ url_for('main.report_detail', report_id=report.id) }}">返回战报</a>
+  </p>
+</section>
+{% endblock %}

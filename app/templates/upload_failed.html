@@ -1,0 +1,16 @@
+{% extends "base.html" %}
+{% block title %}导入失败 · 联赛名次区间核对{% endblock %}
+{% block content %}
+<section class="card narrow">
+  <h1>导入失败</h1>
+  <p class="error-box">{{ message }}</p>
+  {% if details %}
+    <ul class="error-list">
+      {% for detail in details %}<li>{{ detail }}</li>{% endfor %}
+    </ul>
+  {% endif %}
+  {% if title %}<p class="muted">赛区名称：{{ title }}</p>{% endif %}
+  <p>没有写入任何数据，已有战报保持不变。</p>
+  <p><a class="button" href="{{ url_for('main.index') }}">返回重新上传</a></p>
+</section>
+{% endblock %}

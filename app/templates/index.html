@@ -1,0 +1,63 @@
+{% extends "base.html" %}
+{% block content %}
+<section class="hero">
+  <h1>发稿前核对：球队还能排第几？</h1>
+  <p class="lede">
+    上传最多 {{ max_teams }} 支球队的单循环对阵与赛果，CSV 中赛果留空表示未赛。
+    选择球队后给出<b>最好</b>与<b>最差</b>积分名次，并各附一套覆盖全部未赛对阵的赛果。
+  </p>
+</section>
+
+<section class="grid">
+  <div class="card">
+    <h2>上传战报 CSV</h2>
+    <form method="post" action="{{ url_for('main.upload') }}" enctype="multipart/form-data" class="stack">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <label>
+        赛区名称（可选）
+        <input type="text" name="title" maxlength="80" placeholder="例如：东部赛区">
+      </label>
+      <label>
+        CSV 文件
+        <input type="file" name="csv_file" accept=".csv,text/csv" required>
+      </label>
+      <button type="submit">导入</button>
+    </form>
+    <details class="help">
+      <summary>CSV 格式与规则</summary>
+      <pre>home,away,home_goals,away_goals
+东港海风,西岭雪豹,2,0
+西岭雪豹,南岸星辰, , </pre>
+      <ul>
+        <li>必须覆盖所有球队两两之间的全部对阵，每对恰好一次（单循环）。</li>
+        <li>两列比分都留空 = 未赛；只填一半会被拒绝。</li>
+        <li>最多 {{ max_teams }} 队；支持 UTF-8 或 GB18030 编码。</li>
+        <li>名次 = 积分更高的球队数 + 1，同分并列。</li>
+      </ul>
+      <p><a href="{{ url_for('main.demo_csv') }}">下载演示 CSV</a></p>
+    </details>
+  </div>
+
+  <div class="card">
+    <h2>已保存战报</h2>
+    {% if reports %}
+      <ul class="report-list">
+        {% for report in reports %}
+          <li>
+            <a class="report-title" href="{{ url_for('main.report_detail', report_id=report.id) }}">
+              {{ report.title }}
+            </a>
+            <span class="meta">
+              v{{ report.version_no }} · {{ report.team_count }} 队 ·
+              {{ report.played_count }}/{{ report.fixture_count }} 场已赛 ·
+              {{ report.source == 'demo' and '内置演示' or '上传' }}
+            </span>
+          </li>
+        {% endfor %}
+      </ul>
+    {% else %}
+      <p class="muted">还没有战报，先上传一个 CSV。</p>
+    {% endif %}
+  </div>
+</section>
+{% endblock %}

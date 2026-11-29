@@ -1,0 +1,107 @@
+{% extends "base.html" %}
+{% block title %}{{ calc.team }} 名次区间 · {{ calc.report_title }}{% endblock %}
+{% block content %}
+<section class="page-head">
+  <div>
+    <p class="breadcrumb">
+      <a href="{{ url_for('main.report_detail', report_id=report.id) }}">{{ report.title }}</a>
+      / 名次区间
+    </p>
+    <h1>{{ calc.team }}：第 {{ calc.best.rank }} – 第 {{ calc.worst.rank }} 名</h1>
+    <p class="meta">
+      依据战报 <b>v{{ version.version_no }}</b>（{{ version.created_at }}）
+      · 未赛 {{ calc.unplayed|length }} 场
+      · 计算耗时 {{ calc.elapsed_ms }} ms
+    </p>
+  </div>
+  <div class="head-actions">
+    <a class="button ghost" href="{{ url_for('main.report_detail', report_id=report.id) }}">返回战报</a>
+  </div>
+</section>
+
+<div class="notice info">
+  本次结果只使用查询开始时的战报 <b>v{{ version.version_no }}</b>（快照读取 {{ snapshot_read_ms }} ms）。
+  {% if newer_version %}
+    计算期间战报已更新到 <b>v{{ newer_version }}</b>，本次结果不包含其改动；
+    <a href="{{ url_for('main.calculate', report_id=report.id, team=calc.team, version=newer_version) }}">
+      按 v{{ newer_version }} 重新计算
+    </a>。
+  {% else %}
+    计算期间没有更新，当前最新版仍是 v{{ latest_version_no }}。
+  {% endif %}
+</div>
+
+<section class="grid two">
+  {% for scenario in [calc.best, calc.worst] %}
+    <div class="card scenario {{ scenario.kind }}">
+      <h2>{{ scenario.label }}</h2>
+      <p class="big-rank">第 <b>{{ scenario.rank }}</b> 名</p>
+      <p class="muted">
+        {{ calc.team }} 在该情形下积 <b>{{ scenario.points }}</b> 分。
+        {% if scenario.kind == 'best' %}
+          想让名次更高已不可能；让步只可能让位次下降或持平。
+        {% else %}
+          想让名次更低已不可能；此情形下已尽力“摆烂”。
+        {% endif %}
+      </p>
+
+      <h3>需要补完的赛果</h3>
+      {% if calc.unplayed %}
+        <table class="table compact">
+          <thead><tr><th>主队</th><th>比分</th><th>客队</th></tr></thead>
+          <tbody>
+            {% for fixture in calc.unplayed %}
+              {% set result = scenario.results[fixture.key] %}
+              <tr>
+                <td>{{ fixture.home }}</td>
+                <td class="num">{{ result[0] }} – {{ result[1] }}</td>
+                <td>{{ fixture.away }}</td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+        <p class="muted small">以上比分均为最简记法（1–0 / 1–1 / 0–1），足以决定积分。</p>
+      {% else %}
+        <p class="muted">全部对阵已有赛果，无需假设。</p>
+      {% endif %}
+    </div>
+  {% endfor %}
+</section>
+
+{% for scenario in [calc.best, calc.worst] %}
+<section class="card">
+  <h2>{{ scenario.kind == 'best' and '最好' or '最差' }}名次下的完整积分表</h2>
+  <table class="table">
+    <thead>
+      <tr><th>名次</th><th>球队</th><th>赛</th><th>胜</th><th>平</th><th>负</th>
+      <th>进</th><th>失</th><th>净</th><th>积分</th></tr>
+    </thead>
+    <tbody>
+      {% for row in scenario.table %}
+        <tr class="{{ row.team == calc.team and 'highlight' or '' }}">
+          <td class="num">{{ row.rank }}</td>
+          <td>{{ row.team }}</td>
+          <td class="num">{{ row.played }}</td>
+          <td class="num">{{ row.won }}</td>
+          <td class="num">{{ row.drawn }}</td>
+          <td class="num">{{ row.lost }}</td>
+          <td class="num">{{ row.goals_for }}</td>
+          <td class="num">{{ row.goals_against }}</td>
+          <td class="num">{{ row.goal_difference }}</td>
+          <td class="num strong">{{ row.points }}</td>
+        </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</section>
+{% endfor %}
+
+<section class="card">
+  <h2>如何解读</h2>
+  <ul class="plain">
+    <li>名次 = 积分更高的球队数 + 1；同分并列，因此名次可能跳号。</li>
+    <li>“最好名次”在所有未赛结果组合中取最小名次；“最差名次”取最大名次。两者都由求解器证明最优。</li>
+    <li>两套赛果都覆盖了每场未赛对阵；你可以把任意一套作为发稿时的假设情景。</li>
+  </ul>
+</section>
+{% endblock %}

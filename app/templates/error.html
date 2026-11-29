@@ -1,0 +1,9 @@
+{% extends "base.html" %}
+{% block title %}{{ status }} {{ title }}{% endblock %}
+{% block content %}
+<section class="card narrow">
+  <h1>{{ status }} · {{ title }}</h1>
+  <p class="error-box">{{ message }}</p>
+  <p><a class="button" href="{{ url_for('main.index') }}">返回首页</a></p>
+</section>
+{% endblock %}

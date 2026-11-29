@@ -1,0 +1,19 @@
+services:
+  web:
+    build: .
+    image: league-rank-checker:latest
+    ports:
+      - "8000:8000"
+    environment:
+      SECRET_KEY: ${SECRET_KEY:-change-me-in-production}
+      DATABASE_PATH: /data/reports.sqlite3
+      MAX_UPLOAD_BYTES: "1048576"
+      SOLVER_TIME_LIMIT: "20"
+      GUNICORN_WORKERS: "2"
+      GUNICORN_TIMEOUT: "120"
+    volumes:
+      - league-data:/data
+    restart: unless-stopped
+
+volumes:
+  league-data:
